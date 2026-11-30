@@ -304,6 +304,54 @@ void main() {
         );
       }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+      testWidgets('without labels, the tabs show them while the lens is '
+          'held when asked to', (tester) async {
+        tester.view.physicalSize = const Size(800, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        Future<void> pump({required bool showLabels, bool? expand}) =>
+            tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: Row(
+                    children: [
+                      if (expand == null)
+                        AdaptiveNavigationRail(
+                          destinations: _destinations,
+                          selectedIndex: 0,
+                          onDestinationSelected: (_) {},
+                          showLabels: showLabels,
+                        )
+                      else
+                        AdaptiveNavigationRail(
+                          destinations: _destinations,
+                          selectedIndex: 0,
+                          onDestinationSelected: (_) {},
+                          showLabels: showLabels,
+                          expandOnLensDrag: expand,
+                        ),
+                      const Expanded(child: SizedBox.expand()),
+                    ],
+                  ),
+                ),
+              ),
+            );
+        bool expands() => tester
+            .widget<AdaptiveTabCapsule>(find.byType(AdaptiveTabCapsule))
+            .expandOnLensDrag;
+
+        await pump(showLabels: false, expand: true);
+        expect(expands(), isTrue);
+
+        // Off by default.
+        await pump(showLabels: false);
+        expect(expands(), isFalse);
+
+        // With the labels already showing there is nothing to grow for.
+        await pump(showLabels: true, expand: true);
+        expect(expands(), isFalse);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
       testWidgets('with the actions folded, their anchors are gone', (
         tester,
       ) async {
