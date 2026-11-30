@@ -32,6 +32,7 @@ class AdaptiveNavigationRail extends StatelessWidget {
     required this.onDestinationSelected,
     this.actions = const [],
     this.showLabels = true,
+    this.expandOnLensDrag = false,
     this.tint,
     this.margin = defaultMargin,
     this.leading,
@@ -65,6 +66,12 @@ class AdaptiveNavigationRail extends StatelessWidget {
   /// the rail is as narrow as the iPhone Duo bar, and the labels are only read
   /// by VoiceOver.
   final bool showLabels;
+
+  /// Whether the destinations, while they have no labels, show them while the
+  /// selected one's lens is held, the capsule growing around its place, as
+  /// the vertical tab bar of the iPhone Duo does (see
+  /// [AdaptiveTabCapsule.expandOnLensDrag]).
+  final bool expandOnLensDrag;
 
   /// Tint of the selected destination.
   final Color? tint;
@@ -207,6 +214,7 @@ class AdaptiveNavigationRail extends StatelessWidget {
                     selectedIndex: selectedIndex,
                     onDestinationSelected: onDestinationSelected,
                     showLabels: plan.showLabels,
+                    expandOnLensDrag: expandOnLensDrag && !plan.showLabels,
                     tint: tint,
                     native: native,
                     destinationKeys: destinationKeys,
