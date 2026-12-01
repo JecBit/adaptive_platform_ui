@@ -244,6 +244,14 @@ class IOS26GlassCapsule extends StatefulWidget {
     compact.height + count * lensItemGrowth,
   );
 
+  /// How far the native view reaches past the capsule on every side. The
+  /// glass draws its shadow and its rim outside its shape, as the system tab
+  /// bar does, and the round lens lifts past it while dragged, above the
+  /// first tab too: a native view only as large as the capsule would cut
+  /// them off. The capsule takes no more room for it, and only its own shape
+  /// answers touches.
+  static const double glassOverhang = 16;
+
   /// Width of every control in the trailing bar, as measured on the system's
   /// own bar.
   static const double width = 48;
@@ -278,6 +286,7 @@ class _IOS26GlassCapsuleState extends State<IOS26GlassCapsule> {
       'items': widget.items.map((i) => i.toNativeMap()).toList(),
       if (widget.selectedIndex != null) 'selectedIndex': widget.selectedIndex,
       'inset': widget.inset,
+      'overhang': IOS26GlassCapsule.glassOverhang,
       if (widget.showLabels) 'showLabels': true,
       if (widget.expandOnLensDrag) 'expandOnLensDrag': true,
       'isDark': _isDark,
@@ -350,12 +359,14 @@ class _IOS26GlassCapsuleState extends State<IOS26GlassCapsule> {
     }
     final params = _params;
     _sent ??= params;
-    final glass = UiKitView(
-      viewType: 'adaptive_platform_ui/ios26_glass_capsule',
-      creationParams: params,
-      creationParamsCodec: const StandardMessageCodec(),
-      onPlatformViewCreated: _onCreated,
-      hitTestBehavior: PlatformViewHitTestBehavior.opaque,
+    final glass = _withGlassOverhang(
+      UiKitView(
+        viewType: 'adaptive_platform_ui/ios26_glass_capsule',
+        creationParams: params,
+        creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: _onCreated,
+        hitTestBehavior: PlatformViewHitTestBehavior.opaque,
+      ),
     );
     if (widget.items.every((item) => item.canShowNatively)) {
       return _growingAroundLens(glass);
@@ -388,6 +399,26 @@ class _IOS26GlassCapsuleState extends State<IOS26GlassCapsule> {
               ],
             ),
           ),
+        ),
+      ],
+    );
+  }
+
+  /// [view] reaching [IOS26GlassCapsule.glassOverhang] past the place it is
+  /// given on every side, for the glass's shadow and rim; the place keeps its
+  /// size, and a touch outside it is not the view's.
+  Widget _withGlassOverhang(Widget view) {
+    const overhang = IOS26GlassCapsule.glassOverhang;
+    return Stack(
+      fit: StackFit.expand,
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: -overhang,
+          top: -overhang,
+          right: -overhang,
+          bottom: -overhang,
+          child: view,
         ),
       ],
     );
