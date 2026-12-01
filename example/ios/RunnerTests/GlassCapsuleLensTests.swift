@@ -180,14 +180,17 @@ final class GlassCapsuleLensTests: XCTestCase {
         XCTAssertFalse(capsule.lensSharpTabs.image === first, "drawn again with the new tint")
     }
 
-    func testSharpTabsAreDrawnInTheTabsColours() {
+    func testEverythingInTheLensTakesTheTint() {
         capsule.beginLensDrag()
         capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
 
-        // Drawn away from the glass, the symbols keep their colours: the tab
-        // under the lens in the tint, the others in the label colour.
+        // As in the system lens (Photos' rail), everything seen through the
+        // lens takes the tint, not only the tab under its centre.
         XCTAssertEqual(sharpColor(atIconOf: 3), .systemBlue)
-        XCTAssertEqual(sharpColor(atIconOf: 0), .label)
+        XCTAssertEqual(sharpColor(atIconOf: 2), .systemBlue)
+        XCTAssertEqual(sharpColor(atIconOf: 0), .systemBlue)
+        // The tabs themselves keep their colours.
+        XCTAssertEqual(capsule.tabTintColors[2], .label)
     }
 
     func testAPictureInTheSharpTabsKeepsItsColours() {

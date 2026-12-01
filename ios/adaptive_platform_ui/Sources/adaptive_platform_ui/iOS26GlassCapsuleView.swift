@@ -850,10 +850,11 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         stack.layer.mask = tabsFade
     }
 
-    /// The tabs as they are drawn now, each in its colour. Drawn away from
-    /// the glass, which gives them their colour, a symbol comes out pale:
-    /// each tab is filled with its colour where it is drawn, and a picture
-    /// (an avatar) is drawn as it is over that.
+    /// The tabs as the lens shows them: as on the system lens, everything
+    /// seen through it takes the selection tint. Each tab is filled with
+    /// the tint where it is drawn (drawn away from the glass, a symbol
+    /// would come out pale anyway), and a picture (an avatar) is drawn as
+    /// it is over that.
     private func renderedTabs() -> UIImage {
         let mask = stack.layer.mask
         stack.layer.mask = nil
@@ -864,7 +865,8 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
                 let shape = UIGraphicsImageRenderer(bounds: button.bounds).image { context in
                     button.layer.render(in: context.cgContext)
                 }
-                let color = (button.tintColor ?? .label).resolvedColor(with: traits)
+                let itemTint = (items[index]["tint"] as? NSNumber).map { Self.colorFromARGB($0.intValue) }
+                let color = (itemTint ?? tint ?? .systemBlue).resolvedColor(with: traits)
                 Self.filled(shape, with: color).draw(in: button.frame)
                 guard Self.isPicture(items[index]), let icon = button.imageView,
                       !icon.bounds.isEmpty else { continue }
