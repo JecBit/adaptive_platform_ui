@@ -329,6 +329,13 @@ final class GlassCapsuleViewTests: XCTestCase {
         XCTAssertEqual(
             capsule.selectionHighlight.center.y, capsule.tabCenterY(at: 3), accuracy: 0.5)
         XCTAssertEqual(capsule.lensView.center.y, capsule.tabCenterY(at: 3), accuracy: 0.5)
+        // The sharp tabs in its middle lie on the tabs, as they are now.
+        let space = capsule.view()
+        let sharp = capsule.lensSharpTabs.convert(capsule.lensSharpTabs.bounds, to: space)
+        let tabs = capsule.tabsView.convert(capsule.tabsView.bounds, to: space)
+        XCTAssertEqual(sharp.minY, tabs.minY, accuracy: 0.5)
+        XCTAssertEqual(sharp.height, tabs.height, accuracy: 0.5)
+        XCTAssertEqual(capsule.lensSharpTabs.image?.size.height ?? 0, tabs.height, accuracy: 0.5)
     }
 
     func testTheHighlightStaysOnTheTabLetGoOverWhileTheCapsuleShrinks() {

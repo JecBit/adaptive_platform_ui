@@ -123,12 +123,125 @@ final class GlassCapsuleLensTests: XCTestCase {
         XCTAssertNotNil(glass)
     }
 
-    func testLensHoldsNothingButGlass() {
+    // The clear glass blurs what is under it a little. As on the system lens,
+    // its middle shows the tabs sharp: a copy of them, where they are, while
+    // the tabs under that middle fade out. The rim keeps bending the tabs.
+
+    func testLensShowsTheTabsSharpInItsMiddle() {
         capsule.beginLensDrag()
         capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
-        // The system glass bends the tabs under it; no copy of them is drawn.
-        XCTAssertTrue(capsule.lensView.contentView.subviews.isEmpty)
+
+        let sharp = capsule.lensSharpTabs
+        XCTAssertFalse(sharp.isHidden)
+        XCTAssertNotNil(sharp.image)
+        // Above the glass, in the capsule's coordinates, not in the glass.
+        XCTAssertFalse(sharp.isDescendant(of: capsule.lensView))
+        let layer = capsule.lensView.superview!
+        let holder = layer.subviews.first { sharp.isDescendant(of: $0) }
+        XCTAssertNotNil(holder)
+        XCTAssertGreaterThan(
+            layer.subviews.firstIndex(of: holder!)!, layer.subviews.firstIndex(of: capsule.lensView)!)
+        assertSharpTabsSitOnTheTabs()
+    }
+
+    func testSharpTabsStayOnTheTabsAsTheLensMoves() {
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 4))
+        assertSharpTabsSitOnTheTabs()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 0) + 7)
+        assertSharpTabsSitOnTheTabs()
+    }
+
+    func testSharpTabsFadeTowardTheRim() {
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+
+        let fade = capsule.lensSharpTabs.superview?.layer.mask as? CAGradientLayer
+        XCTAssertEqual(fade?.type, .radial)
+        XCTAssertEqual(fade?.frame.size, capsule.lensView.bounds.size)
+    }
+
+    func testTabsUnderTheLensMiddleFadeOutWhileItIsHeld() {
         XCTAssertNil(capsule.tabsView.layer.mask)
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+        XCTAssertNotNil(capsule.tabsView.layer.mask)
+
+        capsule.endLensDrag(committed: false)
+        XCTAssertNil(capsule.tabsView.layer.mask)
+        XCTAssertTrue(capsule.lensSharpTabs.isHidden)
+    }
+
+    func testSharpTabsShowTheTintOfTheTabUnderTheLens() {
+        capsule.beginLensDrag()
+        let first = capsule.lensSharpTabs.image
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+        XCTAssertNotNil(capsule.lensSharpTabs.image)
+        XCTAssertFalse(capsule.lensSharpTabs.image === first, "drawn again with the new tint")
+    }
+
+    func testSharpTabsAreDrawnInTheTabsColours() {
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+
+        // Drawn away from the glass, the symbols keep their colours: the tab
+        // under the lens in the tint, the others in the label colour.
+        XCTAssertEqual(sharpColor(atIconOf: 3), .systemBlue)
+        XCTAssertEqual(sharpColor(atIconOf: 0), .label)
+    }
+
+    func testAPictureInTheSharpTabsKeepsItsColours() {
+        let red = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+        }
+        capsule = iOS26GlassCapsuleView(
+            frame: CGRect(x: 0, y: 0, width: 64, height: 320),
+            viewIdentifier: 2,
+            arguments: [
+                "items": [
+                    ["symbol": "circle.fill", "label": "Home"],
+                    ["symbol": "circle.fill", "label": "Chat"],
+                    ["image": FlutterStandardTypedData(bytes: red.pngData()!), "label": "Profile"],
+                ],
+                "selectedIndex": 0,
+            ],
+            binaryMessenger: SilentMessenger()
+        )
+        window.addSubview(capsule.view())
+        capsule.view().layoutIfNeeded()
+
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 2))
+        XCTAssertEqual(sharpColor(atIconOf: 2), .red, "an avatar is not painted over with the tint")
+    }
+
+    /// The colour the sharp tabs show at the icon of tab [index]: red, the
+    /// tint (system blue), the label colour (black), or nil where clear.
+    private func sharpColor(atIconOf index: Int) -> UIColor? {
+        guard let image = capsule.lensSharpTabs.image, let cg = image.cgImage else { return nil }
+        let point = capsule.iconCenter(at: index)
+        let x = Int(point.x * image.scale), y = Int(point.y * image.scale)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(cg, in: CGRect(x: -x, y: y - cg.height + 1, width: cg.width, height: cg.height))
+        guard pixel[3] > 128 else { return nil }
+        let (r, g, b) = (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
+        if r < 60 && g < 60 && b < 60 { return .label }
+        return r > b ? .red : .systemBlue
+    }
+
+    private func assertSharpTabsSitOnTheTabs(file: StaticString = #filePath, line: UInt = #line) {
+        let space = capsule.view()
+        let sharp = capsule.lensSharpTabs.convert(capsule.lensSharpTabs.bounds, to: space)
+        let tabs = capsule.tabsView.convert(capsule.tabsView.bounds, to: space)
+        XCTAssertEqual(sharp.minX, tabs.minX, accuracy: 0.5, file: file, line: line)
+        XCTAssertEqual(sharp.minY, tabs.minY, accuracy: 0.5, file: file, line: line)
+        XCTAssertEqual(sharp.width, tabs.width, accuracy: 0.5, file: file, line: line)
+        XCTAssertEqual(sharp.height, tabs.height, accuracy: 0.5, file: file, line: line)
     }
 
     func testTheTabUnderTheLensTakesTheTint() {
