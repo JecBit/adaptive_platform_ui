@@ -33,7 +33,7 @@ final class GlassCapsuleLensTests: XCTestCase {
             frame: frame,
             viewIdentifier: 1,
             arguments: [
-                "items": (0..<5).map { ["symbol": "circle", "label": "Tab \($0)"] },
+                "items": (0..<5).map { ["symbol": "circle.fill", "label": "Tab \($0)"] },
                 "selectedIndex": 1,
                 "showLabels": true,
             ],
@@ -52,17 +52,18 @@ final class GlassCapsuleLensTests: XCTestCase {
         super.tearDown()
     }
 
-    func testCapsuleAndLensShareOneGlassContainer() {
-        let container = capsule.glassContainerView
-        XCTAssertTrue(container.effect is UIGlassContainerEffect)
-        XCTAssertTrue(capsule.lensView.superview === container.contentView)
-        let capsuleGlass = container.contentView.subviews.compactMap { $0 as? UIVisualEffectView }
-            .first { $0 !== capsule.lensView }
-        XCTAssertTrue(capsuleGlass?.effect is UIGlassEffect)
-        // The lens is drawn over the capsule, so it refracts the tabs.
-        let order = container.contentView.subviews
+    func testLensIsItsOwnGlassOverTheCapsule() {
+        // Outside the capsule's glass container, so it refracts the tabs under
+        // it instead of melting into the capsule.
+        let lens = capsule.lensView
+        XCTAssertFalse(lens.isDescendant(of: capsule.glassContainerView))
+        XCTAssertTrue(lens.isDescendant(of: capsule.view()))
+        let order = capsule.view().subviews
+        let lensLayer = order.first { lens.isDescendant(of: $0) }!
         XCTAssertGreaterThan(
-            order.firstIndex(of: capsule.lensView)!, order.firstIndex(of: capsuleGlass!)!)
+            order.firstIndex(of: lensLayer)!, order.firstIndex(of: capsule.glassContainerView)!)
+        // It shares the capsule's coordinates.
+        XCTAssertEqual(lensLayer.frame, capsule.glassContainerView.frame)
     }
 
     func testLensIsNotThereAtRest() {
@@ -85,13 +86,13 @@ final class GlassCapsuleLensTests: XCTestCase {
         XCTAssertEqual(capsule.lensView.center.y, target, accuracy: 0.5)
     }
 
-    func testHighlightStaysUnderTheLensSoItShowsOnAPlainBackground() {
+    func testNoHighlightIsDrawnUnderTheClearLens() {
         capsule.beginLensDrag()
-        let target = capsule.tabCenterY(at: 3)
-        capsule.moveLensDrag(toY: target)
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+        XCTAssertEqual(capsule.selectionHighlight.alpha, 0, "the lens is clear glass, with nothing in it")
+
+        capsule.endLensDrag(committed: false)
         XCTAssertEqual(capsule.selectionHighlight.alpha, 1)
-        XCTAssertFalse(capsule.selectionHighlight.isHidden)
-        XCTAssertEqual(capsule.selectionHighlight.center.y, target, accuracy: 0.5)
     }
 
     func testLensDoesNotLeaveTheTabs() {
@@ -107,5 +108,44 @@ final class GlassCapsuleLensTests: XCTestCase {
         capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
         capsule.endLensDrag(committed: true)
         XCTAssertNil(capsule.lensView.effect)
+    }
+
+    // MARK: The lens, as on Instagram's rail
+
+    func testLensIsARoundClearDropWiderThanTheCapsule() {
+        capsule.beginLensDrag()
+        let drop = iOS26GlassCapsuleView.lensOverhang
+        XCTAssertGreaterThanOrEqual(drop, 10)
+        let size = capsule.lensView.bounds.size
+        XCTAssertEqual(size.width, capsule.view().bounds.width + 2 * drop, accuracy: 0.5)
+        XCTAssertEqual(size.height, size.width, accuracy: 0.5)
+        let glass = capsule.lensView.effect as? UIGlassEffect
+        XCTAssertNotNil(glass)
+    }
+
+    func testLensHoldsNothingButGlass() {
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+        // The system glass bends the tabs under it; no copy of them is drawn.
+        XCTAssertTrue(capsule.lensView.contentView.subviews.isEmpty)
+        XCTAssertNil(capsule.tabsView.layer.mask)
+    }
+
+    func testTheTabUnderTheLensTakesTheTint() {
+        XCTAssertEqual(capsule.tabTintColors[1], .systemBlue)
+
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+        XCTAssertEqual(capsule.tabTintColors[3], .systemBlue)
+        XCTAssertEqual(capsule.tabTintColors[1], .label)
+    }
+
+    func testLettingGoShowsTheTabsAsTheyWere() {
+        capsule.beginLensDrag()
+        capsule.moveLensDrag(toY: capsule.tabCenterY(at: 3))
+        capsule.endLensDrag(committed: false)
+
+        XCTAssertEqual(capsule.tabTintColors[1], .systemBlue)
+        XCTAssertEqual(capsule.tabTintColors[3], .label)
     }
 }

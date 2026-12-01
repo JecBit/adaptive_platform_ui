@@ -83,7 +83,12 @@ Widget _capsule({bool expandOnLensDrag = true}) => SizedBox.fromSize(
   ),
 );
 
-Size _viewSize(WidgetTester tester) => tester.getSize(find.byType(UiKitView));
+/// The size of the glass: the native view less the room it keeps around it
+/// for the shadow ([IOS26GlassCapsule.glassOverhang]).
+Size _viewSize(WidgetTester tester) => tester
+    .getRect(find.byType(UiKitView))
+    .deflate(IOS26GlassCapsule.glassOverhang)
+    .size;
 
 void main() {
   group('IOS26GlassCapsule grows while its lens is held', () {

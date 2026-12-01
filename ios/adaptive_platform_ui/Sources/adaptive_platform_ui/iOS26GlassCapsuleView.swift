@@ -77,6 +77,10 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
     private var selectedIndex: Int?
     private var tint: UIColor?
     private var inset: CGFloat = 0
+    // Room Flutter gives the view past the capsule on every side, for the
+    // glass's shadow and rim and the lens drop; the capsule sits inside it.
+    private var overhang: CGFloat = 0
+    private var glassEdges: [NSLayoutConstraint] = []
     private var showsLabels = false
     // On the iPhone Duo the tab bar grows while its lens is held and shows the
     // labels under the icons until it is let go. Flutter gives the view the
@@ -93,13 +97,16 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
     private var imageCache: [String: UIImage] = [:]
 
     // The selection highlight as a lens that can be taken and dragged along
-    // the tabs, as on the iOS 26 tab bar. While it is dragged [lensView], a
-    // drop of clear glass a little larger than the capsule, lifts over the
-    // highlight, in the same glass container so the two blend where they meet.
-    // The highlight stays under it: on a plain background it is the only thing
-    // that shows the clear glass.
+    // the tabs, as on the iOS 26 tab bar and Instagram's rail. While it is
+    // dragged [lensView], a round drop of clear glass wider than the capsule,
+    // lifts over it. It is its own glass, above the capsule's container
+    // ([lensLayer]) and not in it: there it would melt into the capsule,
+    // while on its own the system glass bends and splits the tabs under its
+    // rim as the system lens does. Nothing is drawn in it, and the highlight
+    // fades out while it is held; the tab under it takes the tint.
     let lensView = UIVisualEffectView()
-    private static let lensOverhang: CGFloat = 6
+    private let lensLayer = UIView()
+    static let lensOverhang: CGFloat = 10
     private let lensPan = LensPanRecognizer()
     private let lensFeedback = UISelectionFeedbackGenerator()
     private var lensDragging = false
@@ -136,13 +143,23 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         }
         glassContainer.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(glassContainer)
-        effectView.clipsToBounds = true
+        // On iOS 26 the glass takes the capsule shape itself (see
+        // updateCornerRadii) and draws its shadow and rim outside it, as the
+        // system tab bar does: clipping would cut them off. The blur before
+        // it has neither, and is clipped to the shape.
+        if #unavailable(iOS 26.0) {
+            effectView.clipsToBounds = true
+        }
         effectView.translatesAutoresizingMaskIntoConstraints = false
         glassContainer.contentView.addSubview(effectView)
 
+        // Over the capsule, in its coordinates.
+        lensLayer.isUserInteractionEnabled = false
+        lensLayer.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(lensLayer)
         lensView.isUserInteractionEnabled = false
         lensView.isHidden = true
-        glassContainer.contentView.addSubview(lensView)
+        lensLayer.addSubview(lensView)
 
         selectionView.backgroundColor = UIColor.label.withAlphaComponent(0.1)
         selectionView.isUserInteractionEnabled = false
@@ -160,15 +177,23 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         stackTop = top
         stackBottom = bottom
         let glassContent = glassContainer.contentView
-        NSLayoutConstraint.activate([
+        // The glass container is the capsule; the view around it is the
+        // capsule plus the overhang, which the lens and the shadow reach into.
+        glassEdges = [
             glassContainer.topAnchor.constraint(equalTo: container.topAnchor),
-            glassContainer.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            container.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor),
             glassContainer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            glassContainer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            container.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
+        ]
+        NSLayoutConstraint.activate(glassEdges + [
             effectView.topAnchor.constraint(equalTo: glassContent.topAnchor),
             effectView.bottomAnchor.constraint(equalTo: glassContent.bottomAnchor),
             effectView.leadingAnchor.constraint(equalTo: glassContent.leadingAnchor),
             effectView.trailingAnchor.constraint(equalTo: glassContent.trailingAnchor),
+            lensLayer.topAnchor.constraint(equalTo: glassContainer.topAnchor),
+            lensLayer.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor),
+            lensLayer.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
+            lensLayer.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
             stack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor),
             top,
@@ -208,11 +233,18 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
 
     func view() -> UIView { container }
 
-    /// The glass container the capsule and the lens share.
+    /// The capsule's glass container; the lens is above it, not in it.
     var glassContainerView: UIVisualEffectView { glassContainer }
 
-    /// The selection highlight, which stays under the lens while it is dragged.
+    /// The selection highlight, which follows the lens, unseen, while it is
+    /// dragged.
     var selectionHighlight: UIView { selectionView }
+
+    /// The column of tabs.
+    var tabsView: UIView { stack }
+
+    /// The colour of each tab now.
+    var tabTintColors: [UIColor?] { buttons.map { $0.tintColor } }
 
     // MARK: Content
 
@@ -224,6 +256,10 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
             tint = Self.colorFromARGB(n.intValue)
         } else if params.keys.contains("items") {
             tint = nil
+        }
+        if let value = params["overhang"] as? NSNumber {
+            overhang = CGFloat(truncating: value)
+            glassEdges.forEach { $0.constant = overhang }
         }
         if let value = params["inset"] as? NSNumber {
             inset = CGFloat(truncating: value)
@@ -336,7 +372,8 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         badgeCenterYs.forEach { $0.constant = badgeOffsetY }
         for (index, button) in buttons.enumerated() {
             let item = items[index]
-            let selected = index == selectedIndex
+            // While the lens is held, the tab under it.
+            let selected = index == (lensDragging ? lensNearest : selectedIndex)
             let itemTint = (item["tint"] as? NSNumber).map { Self.colorFromARGB($0.intValue) }
 
             var config = UIButton.Configuration.plain()
@@ -460,8 +497,19 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         anchorSelection(to: button, animated: animated)
     }
 
+    /// The capsule's bounds, without the overhang around it.
+    private var capsuleBounds: CGRect { glassContainer.bounds }
+
     private func updateCornerRadii() {
-        let width = container.bounds.width
+        if #available(iOS 26.0, *) {
+            // The shape the system gives its own glass: the effect draws its
+            // rim and shadow along it, which a clipped layer radius would not.
+            effectView.cornerConfiguration = .capsule()
+            selectionView.cornerConfiguration = .capsule()
+            lensView.cornerConfiguration = .capsule()
+            return
+        }
+        let width = capsuleBounds.width
         guard width > 0 else { return }
         effectView.layer.cornerRadius = width / 2
         effectView.layer.cornerCurve = .continuous
@@ -530,6 +578,7 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
     func beginLensDrag() {
         lensDragging = true
         lensNearest = selectedIndex
+        refreshAppearance()
         lensFeedback.prepare()
         pendingSelection = nil
         // Free the highlight from its button and let it follow the finger.
@@ -557,15 +606,10 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
             return
         }
 
-        // The lens lifts off the capsule over the highlight.
-        let overhang = Self.lensOverhang
-        let size = CGSize(
-            width: container.bounds.width + 2 * overhang,
-            height: frame.height + 2 * overhang)
-        lensView.bounds = CGRect(origin: .zero, size: size)
-        lensView.center = CGPoint(x: container.bounds.midX, y: frame.midY)
-        lensView.layer.cornerRadius = min(size.width, size.height) / 2
-        lensView.layer.cornerCurve = .continuous
+        // The lens lifts off the capsule where the highlight was, which
+        // fades: the drop is clear glass.
+        lensView.bounds = CGRect(origin: .zero, size: lensSize)
+        lensView.center = CGPoint(x: capsuleBounds.midX, y: frame.midY)
         lensView.effect = nil
         lensView.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
         lensView.isHidden = false
@@ -579,7 +623,14 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
             animations: {
                 self.lensView.effect = glass
                 self.lensView.transform = .identity
+                self.selectionView.alpha = 0
             })
+    }
+
+    /// A round drop, as wide as the capsule and the drop on each side.
+    private var lensSize: CGSize {
+        let side = capsuleBounds.width + 2 * Self.lensOverhang
+        return CGSize(width: side, height: side)
     }
 
     /// Follows the finger at [y], in the content view's coordinates, without
@@ -594,6 +645,7 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         if nearest != lensNearest {
             lensNearest = nearest
             lensFeedback.selectionChanged()
+            refreshAppearance()
         }
     }
 
@@ -607,6 +659,8 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         // Until Dart answers, the highlight stays on the tab it was let go
         // over, through the layout passes of the capsule going back.
         pendingSelection = reports ? dropped : nil
+        refreshAppearance()
+        selectionView.alpha = 1
         defer {
             // Whatever an update said meanwhile, what grew goes back.
             if lensLabels {
@@ -675,7 +729,7 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         guard !buttons.isEmpty else { return }
         // The tabs, nested deeper, take their new frames first.
         effectView.contentView.layoutIfNeeded()
-        let width = container.bounds.width
+        let width = capsuleBounds.width
         let cell = buttons[0].bounds.height
         let y = centerY(atTrack: lensTrack)
 
@@ -683,11 +737,8 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         selectionView.center = CGPoint(x: width / 2, y: y)
 
         guard !lensView.isHidden else { return }
-        let overhang = Self.lensOverhang
-        let size = CGSize(width: width + 2 * overhang, height: cell + 2 * overhang)
-        lensView.bounds = CGRect(origin: .zero, size: size)
+        lensView.bounds = CGRect(origin: .zero, size: lensSize)
         lensView.center = CGPoint(x: width / 2, y: y)
-        lensView.layer.cornerRadius = min(size.width, size.height) / 2
     }
 
     /// The lens melts back into the highlight, over the tab at [y].
