@@ -102,11 +102,26 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
     // lifts over it. It is its own glass, above the capsule's container
     // ([lensLayer]) and not in it: there it would melt into the capsule,
     // while on its own the system glass bends and splits the tabs under its
-    // rim as the system lens does. Nothing is drawn in it, and the highlight
-    // fades out while it is held; the tab under it takes the tint.
+    // rim as the system lens does. The highlight fades out while it is held;
+    // the tab under it takes the tint.
+    //
+    // The clear glass blurs what is under it a little, while the system lens
+    // shows the tabs sharp in its middle. So a copy of the tabs
+    // ([lensSharpTabs]) lies over the lens's middle, right where they are,
+    // fading out toward the rim, and the tabs under that middle fade out the
+    // other way: the rim keeps bending the real ones.
     let lensView = UIVisualEffectView()
     private let lensLayer = UIView()
     static let lensOverhang: CGFloat = 10
+    let lensSharpTabs = UIImageView()
+    private let lensSharp = UIView()
+    private let lensSharpFade = CAGradientLayer()
+    private let tabsFade = CALayer()
+    private let tabsFadeHole = CAGradientLayer()
+    private let tabsFadeRest = CAShapeLayer()
+    /// From the lens's centre (0) to its rim (1): sharp up to the first,
+    /// bent by the glass from the second.
+    private static let lensSharpFadeStops: [NSNumber] = [0.5, 0.8]
     private let lensPan = LensPanRecognizer()
     private let lensFeedback = UISelectionFeedbackGenerator()
     private var lensDragging = false
@@ -160,6 +175,7 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         lensView.isUserInteractionEnabled = false
         lensView.isHidden = true
         lensLayer.addSubview(lensView)
+        setUpSharpLens()
 
         selectionView.backgroundColor = UIColor.label.withAlphaComponent(0.1)
         selectionView.isUserInteractionEnabled = false
@@ -245,6 +261,15 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
 
     /// The colour of each tab now.
     var tabTintColors: [UIColor?] { buttons.map { $0.tintColor } }
+
+    /// Where the icon of tab [index] is centred, in the column of tabs.
+    func iconCenter(at index: Int) -> CGPoint {
+        let button = buttons[index]
+        guard let icon = button.imageView, !icon.bounds.isEmpty else {
+            return button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: stack)
+        }
+        return icon.convert(CGPoint(x: icon.bounds.midX, y: icon.bounds.midY), to: stack)
+    }
 
     // MARK: Content
 
@@ -613,6 +638,10 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         lensView.effect = nil
         lensView.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
         lensView.isHidden = false
+        updateSharpLens(redraw: true)
+        // It comes in with the glass, without the glass's pop: it lies on
+        // the tabs.
+        lensSharp.alpha = 0
 
         let glass = UIGlassEffect(style: .clear)
         glass.isInteractive = true
@@ -623,6 +652,7 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
             animations: {
                 self.lensView.effect = glass
                 self.lensView.transform = .identity
+                self.lensSharp.alpha = 1
                 self.selectionView.alpha = 0
             })
     }
@@ -642,11 +672,13 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         lensView.center.y = clamped
         lensTrack = trackPosition(atY: clamped)
         let nearest = nearestButton(to: clamped)
-        if nearest != lensNearest {
+        let changed = nearest != lensNearest
+        if changed {
             lensNearest = nearest
             lensFeedback.selectionChanged()
             refreshAppearance()
         }
+        updateSharpLens(redraw: changed)
     }
 
     /// Lets go of the lens. [committed] is false for a cancelled drag, which
@@ -659,6 +691,7 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         // Until Dart answers, the highlight stays on the tab it was let go
         // over, through the layout passes of the capsule going back.
         pendingSelection = reports ? dropped : nil
+        clearSharpLens()
         refreshAppearance()
         selectionView.alpha = 1
         defer {
@@ -727,8 +760,13 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
     private func followLayoutWhileDragging() {
         updateCornerRadii()
         guard !buttons.isEmpty else { return }
-        // The tabs, nested deeper, take their new frames first.
-        effectView.contentView.layoutIfNeeded()
+        // The glass and the tabs nested in it take their new frames first:
+        // this runs in the container's pass, before theirs, and each level
+        // only learns its new size from the one above it.
+        for level in [glassContainer, glassContainer.contentView, effectView, effectView.contentView, stack] {
+            level.setNeedsLayout()
+            level.layoutIfNeeded()
+        }
         let width = capsuleBounds.width
         let cell = buttons[0].bounds.height
         let y = centerY(atTrack: lensTrack)
@@ -739,6 +777,129 @@ class iOS26GlassCapsuleView: NSObject, FlutterPlatformView {
         guard !lensView.isHidden else { return }
         lensView.bounds = CGRect(origin: .zero, size: lensSize)
         lensView.center = CGPoint(x: width / 2, y: y)
+        // The labels may have come in, or the tabs grown: draw them again.
+        updateSharpLens(redraw: true)
+    }
+
+    // MARK: Sharp middle
+
+    private func setUpSharpLens() {
+        lensSharp.isUserInteractionEnabled = false
+        lensSharp.layer.mask = lensSharpFade
+        // Over the glass, in the capsule's coordinates like the lens: it lies
+        // on the tabs, not on the glass.
+        lensLayer.addSubview(lensSharp)
+        lensSharpTabs.isHidden = true
+        lensSharp.addSubview(lensSharpTabs)
+
+        let opaque = UIColor.black.cgColor
+        let clear = UIColor.clear.cgColor
+        let stops: [NSNumber] = [0] + Self.lensSharpFadeStops
+        for gradient in [lensSharpFade, tabsFadeHole] {
+            // An ellipse inside the frame: a circle in the round lens.
+            gradient.type = .radial
+            gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+            gradient.endPoint = CGPoint(x: 1, y: 1)
+            gradient.locations = stops
+        }
+        lensSharpFade.colors = [opaque, opaque, clear]
+        tabsFadeHole.colors = [clear, clear, opaque]
+        tabsFadeRest.fillColor = opaque
+        tabsFadeRest.fillRule = .evenOdd
+        tabsFade.addSublayer(tabsFadeRest)
+        tabsFade.addSublayer(tabsFadeHole)
+    }
+
+    /// Lays the sharp tabs in the lens's middle, over the tabs, and fades the
+    /// tabs out under it. [redraw] draws the copy again, as after the tint
+    /// moved to another tab.
+    private func updateSharpLens(redraw: Bool) {
+        guard lensDragging, !lensView.isHidden, !buttons.isEmpty else { return }
+        stack.layoutIfNeeded()
+        guard !stack.bounds.isEmpty else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        if redraw || lensSharpTabs.image?.size != stack.bounds.size {
+            lensSharpTabs.image = renderedTabs()
+        }
+        lensSharpTabs.isHidden = false
+
+        // The lens, as it is laid out (its pop-in scale aside), in the
+        // capsule's coordinates.
+        let size = lensView.bounds.size
+        let lens = CGRect(
+            x: lensView.center.x - size.width / 2,
+            y: lensView.center.y - size.height / 2,
+            width: size.width, height: size.height)
+        lensSharp.bounds = CGRect(origin: .zero, size: size)
+        lensSharp.center = lensView.center
+        lensSharpFade.frame = lensSharp.bounds
+        let tabs = stack.convert(stack.bounds, to: lensLayer)
+        lensSharpTabs.frame = tabs.offsetBy(dx: -lens.minX, dy: -lens.minY)
+
+        let hole = stack.convert(lens, from: lensLayer)
+        tabsFade.frame = stack.bounds
+        tabsFadeRest.frame = stack.bounds
+        let rest = UIBezierPath(rect: stack.bounds.insetBy(dx: -200, dy: -200))
+        rest.append(UIBezierPath(rect: hole))
+        tabsFadeRest.path = rest.cgPath
+        tabsFadeHole.frame = hole
+        stack.layer.mask = tabsFade
+    }
+
+    /// The tabs as they are drawn now, each in its colour. Drawn away from
+    /// the glass, which gives them their colour, a symbol comes out pale:
+    /// each tab is filled with its colour where it is drawn, and a picture
+    /// (an avatar) is drawn as it is over that.
+    private func renderedTabs() -> UIImage {
+        let mask = stack.layer.mask
+        stack.layer.mask = nil
+        defer { stack.layer.mask = mask }
+        let traits = container.traitCollection
+        return UIGraphicsImageRenderer(bounds: stack.bounds).image { _ in
+            for (index, button) in buttons.enumerated() where !button.bounds.isEmpty {
+                let shape = UIGraphicsImageRenderer(bounds: button.bounds).image { context in
+                    button.layer.render(in: context.cgContext)
+                }
+                let color = (button.tintColor ?? .label).resolvedColor(with: traits)
+                Self.filled(shape, with: color).draw(in: button.frame)
+                guard Self.isPicture(items[index]), let icon = button.imageView,
+                      !icon.bounds.isEmpty else { continue }
+                let picture = UIGraphicsImageRenderer(bounds: icon.bounds).image { context in
+                    icon.layer.render(in: context.cgContext)
+                }
+                picture.draw(in: icon.convert(icon.bounds, to: stack))
+            }
+        }
+    }
+
+    /// Whether [item] is shown as a picture with its own colours, in the
+    /// order image(for:) picks its icon: bytes first, then a symbol, then an
+    /// asset, a file or the network.
+    private static func isPicture(_ item: [String: Any]) -> Bool {
+        if item["image"] is FlutterStandardTypedData { return true }
+        if let symbol = item["symbol"] as? String, !symbol.isEmpty { return false }
+        return ["asset", "file", "network"].contains { item[$0] != nil }
+    }
+
+    /// [shape] filled with [color] where it is drawn.
+    private static func filled(_ shape: UIImage, with color: UIColor) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = shape.scale
+        return UIGraphicsImageRenderer(size: shape.size, format: format).image { context in
+            color.setFill()
+            context.fill(CGRect(origin: .zero, size: shape.size))
+            shape.draw(at: .zero, blendMode: .destinationIn, alpha: 1)
+        }
+    }
+
+    private func clearSharpLens() {
+        stack.layer.mask = nil
+        lensSharpTabs.isHidden = true
+        lensSharpTabs.image = nil
     }
 
     /// The lens melts back into the highlight, over the tab at [y].
