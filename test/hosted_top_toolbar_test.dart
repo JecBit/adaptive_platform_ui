@@ -6,6 +6,7 @@ import 'package:adaptive_platform_ui/src/widgets/ios26/ios26_native_toolbar.dart
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageRoute;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldable/foldable.dart';
 
@@ -35,10 +36,13 @@ Widget page(String title, {IconData? action, VoidCallback? onAction}) =>
 Widget hostedApp({
   required Widget home,
   GlobalKey<NavigatorState>? navigatorKey,
+  TextDirection textDirection = TextDirection.ltr,
 }) => MaterialApp(
   navigatorKey: navigatorKey,
-  builder: (context, child) =>
-      AdaptiveToolbarHost(debugFold: forcedChrome(), child: child!),
+  builder: (context, child) => Directionality(
+    textDirection: textDirection,
+    child: AdaptiveToolbarHost(debugFold: forcedChrome(), child: child!),
+  ),
   home: home,
 );
 
@@ -74,14 +78,68 @@ Finder get backButton => inBar(find.byType(AdaptiveButton));
 void main() {
   group('HostedTopToolbar', () {
     testWidgets(
+      'long titles reserve the shared back button in the native bar',
+      (tester) async {
+        usePhone(tester);
+        tester.view.display.size = tester.view.physicalSize;
+        addTearDown(tester.view.display.resetSize);
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          (_) async => null,
+        );
+        final nav = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(
+          hostedApp(navigatorKey: nav, home: page('Home')),
+        );
+        await tester.pumpAndSettle();
+        Map nativeItems() =>
+            tester
+                    .widget<UiKitView>(inBar(find.byType(UiKitView)))
+                    .creationParams
+                as Map;
+        expect(nativeItems(), isNot(contains('backButtonWidth')));
+
+        const title =
+            'A long example title that takes up the entire navigation bar';
+        nav.currentState!.push(
+          MaterialPageRoute<void>(builder: (_) => page(title)),
+        );
+        await tester.pumpAndSettle();
+        expect(nativeItems()['title'], title);
+        expect(
+          nativeItems()['backButtonWidth'],
+          tester.getSize(backButton).width,
+        );
+
+        nav.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const AdaptiveScaffold(
+              appBar: AdaptiveAppBar(
+                titleWidget: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final label = tester.getRect(inBar(find.text(title)));
+        expect(label.left, greaterThan(tester.getRect(backButton).right));
+        expect(label.center.dx, tester.getCenter(bar).dx);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
       'back button stays at left:16 on iPhone even when display size differs '
       '(Display Zoom / iPhone mini scale-factor mismatch)',
       (tester) async {
         usePhone(tester);
-        // Simulate Display Zoom: native display bounds differ from the app's
-        // physical viewport — exactly what triggered the windowed-iPad branch
-        // on iPhone before the fix.
-        tester.view.display.size = const Size(500, 1080);
+        // Display Zoom: the display is about 4.8% larger than the viewport
+        // in both axes, which used to pass for a windowed iPad.
+        tester.view.display.size = const Size(421, 916);
         addTearDown(tester.view.display.resetSize);
         final nav = GlobalKey<NavigatorState>();
         await tester.pumpWidget(
@@ -97,6 +155,77 @@ void main() {
         expect(tester.getRect(backButton).left, 16);
       },
     );
+
+    testWidgets('back moves past the window controls in a windowed iPad app', (
+      tester,
+    ) async {
+      // A 500x800 window on a 2048x2732 display at 2x: the viewport no longer
+      // has the display's shape, unlike Display Zoom, which scales both axes.
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 2;
+      tester.view.padding = const FakeViewPadding(top: 48, bottom: 40);
+      tester.view.viewPadding = const FakeViewPadding(top: 48, bottom: 40);
+      addTearDown(tester.view.reset);
+      tester.view.display.size = const Size(2048, 2732);
+      addTearDown(tester.view.display.resetSize);
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(hostedApp(navigatorKey: nav, home: page('Home')));
+      await tester.pump();
+      nav.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => page('Detail')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.getRect(backButton).left, 16 + 62);
+    });
+
+    testWidgets('back stays at left:16 on the open iPhone Duo', (tester) async {
+      // iOS 27.1 reports the cover display (1398x2034 at 3x) while the app
+      // fills the inner display (669x951 at 3x). The shapes differ, which
+      // used to pass for a window, but a window is never larger than its
+      // display.
+      tester.view.physicalSize = const Size(2007, 2853);
+      tester.view.devicePixelRatio = 3;
+      tester.view.padding = const FakeViewPadding(top: 246, bottom: 102);
+      tester.view.viewPadding = const FakeViewPadding(top: 246, bottom: 102);
+      addTearDown(tester.view.reset);
+      tester.view.display.size = const Size(1398, 2034);
+      addTearDown(tester.view.display.resetSize);
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(hostedApp(navigatorKey: nav, home: page('Home')));
+      await tester.pump();
+      nav.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => page('Detail')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.getRect(backButton).left, 16);
+    });
+
+    testWidgets('back sits at the trailing edge in a right-to-left app', (
+      tester,
+    ) async {
+      usePhone(tester);
+      tester.view.display.size = tester.view.physicalSize;
+      addTearDown(tester.view.display.resetSize);
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        hostedApp(
+          navigatorKey: nav,
+          home: page('Home'),
+          textDirection: TextDirection.rtl,
+        ),
+      );
+      await tester.pump();
+      nav.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => page('Detail')),
+      );
+      await tester.pumpAndSettle();
+
+      // 16 points in from the right edge of the 402 wide phone, mirroring
+      // the 16 from the left in a left-to-right app.
+      expect(tester.getRect(backButton).right, 402 - 16);
+    });
 
     testWidgets('back fills the toolbar height and is tappable near its edge', (
       tester,
@@ -166,7 +295,7 @@ void main() {
         );
         await tester.pump();
         // The root page has no Back: nothing to leave room for.
-        expect(nativeBarOf(tester, 'Home').leadingInset, 0);
+        expect(nativeBarOf(tester, 'Home').backButtonWidth, 0);
 
         nav.currentState!.push(
           MaterialPageRoute<void>(builder: (_) => pageWithStartItem('Chat')),
@@ -174,7 +303,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(
-          nativeBarOf(tester, 'Chat').leadingInset,
+          nativeBarOf(tester, 'Chat').backButtonWidth,
           tester.getRect(backButton).right - 16,
         );
         debugDefaultTargetPlatformOverride = null;

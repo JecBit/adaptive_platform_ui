@@ -18,12 +18,9 @@ void main() {
     '(display size differs from physical viewport)',
     (tester) async {
       usePhone(tester);
-      // Simulate Display Zoom: native display bounds differ from the app's
-      // physical viewport — exactly what caused the 62 px shift on iPhone.
-      tester.view.display.size = const Size(
-        1284,
-        2778,
-      ); // iPad Pro physical size
+      // Display Zoom: the display is about 9.7% larger than the viewport in
+      // both axes, which used to cause the 62 point shift on iPhone.
+      tester.view.display.size = const Size(1284, 2778);
       addTearDown(tester.view.display.resetSize);
 
       final nav = GlobalKey<NavigatorState>();
@@ -61,6 +58,8 @@ void main() {
   testWidgets('page-owned toolbar uses a circular automatic back button', (
     tester,
   ) async {
+    tester.view.display.size = tester.view.physicalSize;
+    addTearDown(tester.view.display.resetSize);
     final nav = GlobalKey<NavigatorState>();
     await tester.pumpWidget(
       MaterialApp(
@@ -89,6 +88,7 @@ void main() {
     expect(toolbar.leading, isNotNull);
     final back = find.byType(AdaptiveButton);
     expect(back, findsOneWidget);
+    expect(toolbar.backButtonWidth, tester.getSize(back).width);
     expect(
       tester.widget<AdaptiveButton>(back).useSmoothRectangleBorder,
       isFalse,

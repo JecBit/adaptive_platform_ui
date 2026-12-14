@@ -12,6 +12,7 @@ class IOS26NativeToolbar extends StatefulWidget {
     super.key,
     this.title,
     this.leading,
+    this.backButtonWidth = 0,
     this.leadingText,
     this.actions,
     this.onLeadingTap,
@@ -21,11 +22,14 @@ class IOS26NativeToolbar extends StatefulWidget {
     this.height = 44.0,
     this.showNativeView = true,
     this.showsGradient = true,
-    this.leadingInset = 0,
   });
 
   final String? title;
   final Widget? leading;
+
+  /// Width occupied by the overlaid automatic back button and its window offset.
+  final double backButtonWidth;
+  static const double leadingInset = 16;
   final String? leadingText;
   final List<AdaptiveAppBarAction>? actions;
   final VoidCallback? onLeadingTap;
@@ -50,11 +54,6 @@ class IOS26NativeToolbar extends StatefulWidget {
   /// behind all page layers.
   final bool showsGradient;
 
-  /// Room, in points, the bar leaves before its leading items for a control
-  /// drawn over it at the leading edge (the fixed toolbar's shared Back), so
-  /// the items that go at the start are not hidden behind it.
-  final double leadingInset;
-
   @override
   State<IOS26NativeToolbar> createState() => _IOS26NativeToolbarState();
 }
@@ -62,12 +61,15 @@ class IOS26NativeToolbar extends StatefulWidget {
 class _IOS26NativeToolbarState extends State<IOS26NativeToolbar> {
   MethodChannel? _channel;
   bool? _lastIsDark;
+  bool? _lastIsRtl;
   int? _lastTint;
   List<AdaptiveAppBarAction>? _lastActions;
-  double _lastLeadingInset = 0;
+  double? _lastBackButtonWidth;
 
   bool get _isDark =>
       MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+
+  bool get _isRtl => Directionality.of(context) == TextDirection.rtl;
 
   int _colorToARGB(Color color) {
     // Resolve CupertinoDynamicColor if needed
@@ -120,22 +122,32 @@ class _IOS26NativeToolbarState extends State<IOS26NativeToolbar> {
       }
     }
 
+    final isRtl = _isRtl;
+    if (_lastIsRtl != isRtl) {
+      try {
+        await ch.invokeMethod('setDirectionality', {'isRtl': isRtl});
+        _lastIsRtl = isRtl;
+      } catch (e) {
+        // The view may be gone; the next build sends the current value.
+      }
+    }
+
     // Sync actions (per-action tint, prominent, etc.). A null list and an
     // empty one both mean "no actions", so going from null to a real list
     // (or back) has to reach the native bar too (#84).
     final actions = widget.actions;
-    final leadingInset = widget.leadingInset;
+    final backButtonWidth = widget.backButtonWidth;
     if (!_actionsEqual(_lastActions, actions) ||
-        _lastLeadingInset != leadingInset) {
+        _lastBackButtonWidth != backButtonWidth) {
       try {
         final params = <String, dynamic>{
+          'backButtonWidth': backButtonWidth,
           if (actions != null && actions.isNotEmpty)
             'actions': actions.map((a) => a.toNativeMap()).toList(),
-          if (leadingInset > 0) 'leadingInset': leadingInset,
         };
         await ch.invokeMethod('updateActions', params);
         _lastActions = actions != null ? List.of(actions) : null;
-        _lastLeadingInset = leadingInset;
+        _lastBackButtonWidth = backButtonWidth;
       } catch (e) {
         // Ignore errors if platform view is not yet ready
       }
@@ -176,8 +188,14 @@ class _IOS26NativeToolbarState extends State<IOS26NativeToolbar> {
     }
 
     final safePadding = MediaQuery.of(context).padding.top;
+    final titleInset = widget.backButtonWidth == 0
+        ? 0.0
+        : IOS26NativeToolbar.leadingInset +
+              widget.backButtonWidth +
+              NavigationToolbar.kMiddleSpacing;
 
     final creationParams = <String, dynamic>{
+      if (widget.backButtonWidth > 0) 'backButtonWidth': widget.backButtonWidth,
       // Hide native title when a titleWidget overlay is provided
       if (widget.title != null && widget.titleWidget == null)
         'title': widget.title!,
@@ -186,9 +204,9 @@ class _IOS26NativeToolbarState extends State<IOS26NativeToolbar> {
       if (widget.actions != null && widget.actions!.isNotEmpty)
         'actions': widget.actions!.map((a) => a.toNativeMap()).toList(),
       'isDark': _isDark,
+      'isRtl': _isRtl,
       if (!widget.showsGradient) 'showsGradient': false,
       if (widget.tintColor != null) 'tint': _colorToARGB(widget.tintColor!),
-      if (widget.leadingInset > 0) 'leadingInset': widget.leadingInset,
     };
 
     return AnimatedContainer(
@@ -206,18 +224,18 @@ class _IOS26NativeToolbarState extends State<IOS26NativeToolbar> {
               hitTestBehavior: PlatformViewHitTestBehavior.translucent,
             ),
           if (widget.leading != null)
-            Positioned(
-              left: 16,
+            PositionedDirectional(
+              start: IOS26NativeToolbar.leadingInset,
               bottom: 3,
               child: Align(
-                alignment: Alignment.centerLeft,
+                alignment: AlignmentDirectional.centerStart,
                 child: widget.leading!,
               ),
             ),
           if (widget.titleWidget != null)
             Positioned(
-              left: 0,
-              right: 0,
+              left: titleInset,
+              right: titleInset,
               top: safePadding,
               bottom: 0,
               child: Center(child: widget.titleWidget!),
@@ -231,11 +249,12 @@ class _IOS26NativeToolbarState extends State<IOS26NativeToolbar> {
     _channel = MethodChannel('adaptive_platform_ui/ios26_toolbar_$id');
     _channel!.setMethodCallHandler(_handleMethodCall);
     _lastIsDark = _isDark;
+    _lastIsRtl = _isRtl;
     _lastTint = widget.tintColor != null
         ? _colorToARGB(widget.tintColor!)
         : null;
     _lastActions = widget.actions != null ? List.of(widget.actions!) : null;
-    _lastLeadingInset = widget.leadingInset;
+    _lastBackButtonWidth = widget.backButtonWidth;
   }
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {

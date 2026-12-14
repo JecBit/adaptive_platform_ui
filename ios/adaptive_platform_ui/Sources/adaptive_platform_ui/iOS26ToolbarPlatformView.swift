@@ -92,6 +92,7 @@ class iOS26ToolbarPlatformView: NSObject, FlutterPlatformView {
         setupNavigationBar()
 
         if let params = args as? [String: Any] {
+            applyDirection(isRtl: params["isRtl"] as? Bool ?? false)
             configureItems(params)
             // Apply global tint color after configuring items
             if let n = params["tint"] as? NSNumber {
@@ -155,8 +156,13 @@ class iOS26ToolbarPlatformView: NSObject, FlutterPlatformView {
 
         containerView.addSubview(navigationBar)
 
+        // The bar sits where the system puts top bars: below the status bar on
+        // iPhones, in the status island's row on the open iPhone Duo.
+        let topAnchor =
+            BarLayoutRegion.layoutGuide(in: containerView, edge: .top, extent: 44)?.topAnchor
+            ?? containerView.safeAreaLayoutGuide.topAnchor
         NSLayoutConstraint.activate([
-            navigationBar.topAnchor.constraint(equalTo: containerView.safeAreaLayoutGuide.topAnchor),
+            navigationBar.topAnchor.constraint(equalTo: topAnchor),
             navigationBar.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             navigationBar.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             navigationBar.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
@@ -185,6 +191,17 @@ class iOS26ToolbarPlatformView: NSObject, FlutterPlatformView {
 
         // Leading/Back button
         var leadingItems: [UIBarButtonItem] = []
+
+        // UIKit lays out the title between its bar items. Account for Back,
+        // which Flutter draws above this bar during navigation transitions.
+        if let width = params["backButtonWidth"] as? CGFloat, width > 0 {
+            let space = UIView(frame: CGRect(x: 0, y: 0, width: width, height: 1))
+            space.isUserInteractionEnabled = false
+            let item = UIBarButtonItem(customView: space)
+            item.isAccessibilityElement = false
+            if #available(iOS 26.0, *) { item.hidesSharedBackground = true }
+            leadingItems.append(item)
+        }
 
         if let leading = params["leading"] as? String {
             let leadingButton: UIBarButtonItem
@@ -256,7 +273,7 @@ class iOS26ToolbarPlatformView: NSObject, FlutterPlatformView {
                         btn.accessibilityLabel = label
                     }
 
-                    // Badge (iOS 26+): UIKit draws and caps the count itself.
+                    // Badge (iOS 26+): UIKit draws the count.
                     // The bar is built from the platform channel, on the main
                     // thread; the badge API is main-actor isolated.
                     if let count = action["badge"] as? Int, count > 0 {
@@ -310,24 +327,6 @@ class iOS26ToolbarPlatformView: NSObject, FlutterPlatformView {
                     }
                 }
             }
-        }
-
-        // Room for a control drawn over the bar at its leading edge (the fixed
-        // toolbar's shared Back): an empty item without glass of its own, so
-        // the items at the start sit beside that control, not behind it.
-        if let inset = (params["leadingInset"] as? NSNumber)?.doubleValue,
-           inset > 0, !leftGroup.isEmpty {
-            let room = UIView(frame: CGRect(x: 0, y: 0, width: inset, height: 44))
-            room.isUserInteractionEnabled = false
-            room.widthAnchor.constraint(equalToConstant: inset).isActive = true
-            let spacer = UIBarButtonItem(customView: room)
-            spacer.isAccessibilityElement = false
-            if #available(iOS 26.0, *) {
-                MainActor.assumeIsolated {
-                    spacer.hidesSharedBackground = true
-                }
-            }
-            leadingItems.append(spacer)
         }
 
         // Assign to navigation item
@@ -384,8 +383,30 @@ class iOS26ToolbarPlatformView: NSObject, FlutterPlatformView {
         channel.invokeMethod("onActionTapped", arguments: ["index": sender.tag])
     }
 
+    /// Mirrors the bar for a right-to-left app: the back button and leading
+    /// items move to the right, trailing items to the left, as UIKit does for
+    /// an Arabic or Hebrew app. The app's `Directionality` wins over the
+    /// device locale, as it does for the native tab bar.
+    private func applyDirection(isRtl: Bool) {
+        let attribute: UISemanticContentAttribute = isRtl ? .forceRightToLeft : .forceLeftToRight
+        navigationBar.semanticContentAttribute = attribute
+        containerView.semanticContentAttribute = attribute
+        if #available(iOS 17.0, *) {
+            navigationBar.traitOverrides.layoutDirection = isRtl ? .rightToLeft : .leftToRight
+            containerView.traitOverrides.layoutDirection = isRtl ? .rightToLeft : .leftToRight
+        }
+    }
+
     private func handleMethodCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
+        case "setDirectionality":
+            guard let args = call.arguments as? [String: Any],
+                  let isRtl = (args["isRtl"] as? NSNumber)?.boolValue else {
+                result(FlutterError(code: "bad_args", message: "Missing isRtl", details: nil))
+                return
+            }
+            applyDirection(isRtl: isRtl)
+            result(nil)
         case "updateTitle":
             if let args = call.arguments as? [String: Any], let title = args["title"] as? String {
                 navigationItem.title = title
@@ -461,8 +482,8 @@ class iOS26ToolbarPlatformView: NSObject, FlutterPlatformView {
     }
 
     /// [data] as a circle of [pictureSize], rendered as it is: the bar does
-    /// not tint it. Decoded at the size it is drawn, so a photo of a few
-    /// megabytes costs no more than a small one.
+    /// not tint it. Decoded at the size it is drawn (an ImageIO thumbnail),
+    /// not at the size of the file.
     private static func roundPicture(from data: Data, scale: CGFloat) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
