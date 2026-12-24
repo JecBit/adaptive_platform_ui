@@ -3,6 +3,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
@@ -268,6 +269,19 @@ class IOS26GlassCapsule extends StatefulWidget {
 }
 
 class _IOS26GlassCapsuleState extends State<IOS26GlassCapsule> {
+  /// What a capsule with a selected tab takes for its native view: a drag
+  /// along the tabs, which moves the lens. Without it the view only gets the
+  /// touches nobody else wants, and gets them once that is settled: beside a
+  /// recognizer that waits for the finger to lift, such as the back swipe
+  /// (whose area is as wide as the left safe area, so it covers the column of
+  /// an iPhone Duo turned sideways), the lens never lifted. A swipe across the
+  /// tabs is still left to others.
+  static final Set<Factory<OneSequenceGestureRecognizer>> _lensGestures = {
+    const Factory<VerticalDragGestureRecognizer>(
+      VerticalDragGestureRecognizer.new,
+    ),
+  };
+
   MethodChannel? _channel;
   Map<String, dynamic>? _sent;
 
@@ -366,6 +380,7 @@ class _IOS26GlassCapsuleState extends State<IOS26GlassCapsule> {
         creationParamsCodec: const StandardMessageCodec(),
         onPlatformViewCreated: _onCreated,
         hitTestBehavior: PlatformViewHitTestBehavior.opaque,
+        gestureRecognizers: widget.selectedIndex == null ? null : _lensGestures,
       ),
     );
     if (widget.items.every((item) => item.canShowNatively)) {
