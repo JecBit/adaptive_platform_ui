@@ -113,6 +113,9 @@ jobs:
 
   build-example-ios:
     name: Build iOS Example
+    # JecBit has no macOS runners: in the fork this job never starts and is
+    # cancelled after 15 minutes. Build the example locally instead.
+    if: github.repository == 'berkaycatak/adaptive_platform_ui'
     # macOS 26 ships Xcode 26.6 by default, which has the iOS 26 SDK the
     # plugin's Liquid Glass code is built against.
     runs-on: macos-26
